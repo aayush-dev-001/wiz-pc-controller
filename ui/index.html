@@ -233,8 +233,9 @@ dialog[open] { grid-template-columns: minmax(0, 1fr); }
     <div class="bar"><p id="light-now"></p><div class="row"><button class="btn" id="try">Turn on</button><button class="btn" id="keep">Save current light</button></div></div>
   </section>
   <section>
-    <div class="bar"><h2>Default bulb</h2><button class="btn" id="find">Search again</button></div>
-    <div id="bulbs"></div>
+    <div class="bar"><div><h2>Bulbs</h2><p>Choose one or more to control.</p></div><div class="row"><button class="btn" id="every" hidden>Choose all</button><button class="btn" id="find">Search again</button></div></div>
+    <div id="bulbs" role="group" aria-label="Bulbs to control"></div>
+    <p id="bulbs-note" role="status"></p>
   </section>
   <section>
     <div class="bar"><div><h2>Sync settings</h2><p>Your music and screen sync sliders are remembered.</p></div><button class="btn" id="reset">Reset to original</button></div>
@@ -418,7 +419,9 @@ function prefs() {
   $("try").disabled = !S.light; $("keep").disabled = !S.on || !S.ip || S.sync;
   $("keep").title = S.sync ? "Stop sync first" : !S.on ? "Turn the bulb on first" : "";
   if (!recording) keyrows();
-  document.querySelectorAll("#bulbs .pick").forEach(b => b.setAttribute("aria-pressed", b.dataset.mac === S.mac));
+  document.querySelectorAll("#bulbs .pick").forEach(b => b.setAttribute("aria-pressed", S.macs.includes(b.dataset.mac)));
+  const picks = [...document.querySelectorAll("#bulbs .pick")];
+  $("every").hidden = picks.length < 2; $("every").disabled = picks.every(b => S.macs.includes(b.dataset.mac));
 }
 const KEYNAMES = { toggle: "On / off", brighter: "Brighter", dimmer: "Dimmer", default: "Default light" };
 let recording = null;
@@ -450,15 +453,22 @@ addEventListener("keydown", e => {
   S.settings.keys = { ...S.settings.keys, [recording]: text }; recording = null; settings(true); keyrows("");
 }, true);
 $("prefs").addEventListener("close", () => recording = null);
+function pickBulbs(macs) {
+  $("bulbs-note").textContent = macs.length ? "" : "At least one bulb must stay chosen.";
+  if (!macs.length) return;
+  hold = {}; touch("bulbs"); S.macs = macs; prefs(); send({ do: "bulbs", value: macs });
+}
+$("every").onclick = () => pickBulbs([...document.querySelectorAll("#bulbs .pick")].map(b => b.dataset.mac));
 async function find() {
+  $("bulbs-note").textContent = "";
   $("find").disabled = true; $("find").textContent = "Searching...";
   let list = [];
   try { list = await (await fetch("bulbs")).json(); } catch { }
   $("bulbs").replaceChildren(...list.map(b => {
     const el = document.createElement("button"), at = document.createElement("span");
-    el.className = "pick"; el.dataset.mac = b.mac; at.textContent = b.ip;
+    el.className = "pick"; el.dataset.mac = b.mac; at.textContent = b.away ? "Not answering" : b.ip;
     el.append((/RGB/.test(b.kind) ? "Color bulb " : /TW/.test(b.kind) ? "White bulb " : "WiZ device ") + b.mac.slice(-4), at);
-    el.onclick = () => { hold = {}; send({ do: "bulb", value: b.mac }); };
+    el.onclick = () => pickBulbs(S.macs.includes(b.mac) ? S.macs.filter(m => m !== b.mac) : [...S.macs, b.mac]);
     return el;
   }));
   if (!list.length) $("bulbs").innerHTML = "<p>No bulbs found. Check that the bulb has power and is on this network.</p>";
@@ -492,8 +502,10 @@ function take(n) {
   const old = S;
   if (S && held("light") && !n.sync && !S.sync) { for (const k of ["on", "dim", "rgb", "temp", "scene"]) n[k] = S[k]; }
   if (S && held("settings")) n.settings = S.settings;
+  if (S && held("bulbs")) n.macs = S.macs;
   S = n;
-  $("link").textContent = n.error || (n.ip ? "Connected at " + n.ip : "Looking for the bulb...");
+  $("link").textContent = n.error || (!n.ip ? "Looking for the bulb..." : n.bulbs < 2 ? "Connected at " + n.ip
+    : n.answering < n.bulbs ? `${n.answering} of ${n.bulbs} bulbs answering` : `${n.bulbs} bulbs connected`);
   $("link").className = n.error ? "bad" : "";
   root.classList.toggle("live", !!n.sync);
   if (n.sync && n.sync !== old?.sync) view(n.sync); else label();

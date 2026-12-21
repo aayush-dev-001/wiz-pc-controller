@@ -141,7 +141,7 @@ class ScreenSync(Sync):
     def _loop(self, grabber):
         shown, areas, checked, last = None, [], 0.0, time.monotonic()
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sender = Sender(sock, self.bulb.ip)
+            sender = Sender(sock, self.bulb)
             while not self._stop.wait(0.04):
                 now = time.monotonic()
                 if now - checked > 3:               # screens can be added or change size

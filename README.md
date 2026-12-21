@@ -21,7 +21,8 @@ works with.
   the flash slightly early, to make up for the delay of Wi-Fi and the bulb.
 - **Screen sync** gives the bulb the main color of a movie or game.
 - **Keyboard shortcuts** that also work when the app is closed (off by default)
-- **Defaults** for the bulb, the light and what happens when the app opens
+- **Several bulbs at once**: colors, sync and shortcuts go to every bulb you choose
+- **Defaults** for the bulbs, the light and what happens when the app opens
 
 ## Requirements
 
@@ -39,7 +40,11 @@ In the WiZ phone app, **Allow local communication** must be on.
 2. Double-click `wiz.pyw`.
 
 The first start searches your network for a few seconds and uses the first bulb it
-finds. If you have several, choose another under **Settings > Default bulb**.
+finds.
+
+**Several bulbs:** open **Settings > Bulbs** and click each bulb you want, or **Choose
+all**. If one has no power, the others keep working. White-only bulbs follow on/off
+and brightness when you pick a color.
 
 To keep the app at hand, right-click its taskbar icon and choose **Pin to taskbar**.
 
@@ -84,7 +89,7 @@ python wiz.pyw music | screen
   receives colors.
 - The window is a local web page. Its server accepts connections from this PC only and
   needs a random key that changes at every start.
-- Your bulb's address and preferences are kept in `settings.json`, which Git ignores.
+- Your bulbs' addresses and preferences are kept in `settings.json`, which Git ignores.
 
 ## Files
 

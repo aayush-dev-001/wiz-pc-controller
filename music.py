@@ -340,13 +340,14 @@ def light_params(p):
 
 
 class Sender:
-    """Sends colors to the bulb without waiting, and notices when it stops answering."""
+    """Sends colors to all bulbs without waiting, and notices when none answers."""
 
     PORT = 38899
 
-    def __init__(self, sock, ip):
+    def __init__(self, sock, bulbs):
         sock.setblocking(False)
-        self.sock, self.ip = sock, ip
+        self.sock, self.bulbs = sock, bulbs
+        self.refused = {}     # per address: colors refused in a row
         self.sent, self.sent_at, self.heard = None, 0.0, time.monotonic()
 
     def update(self, color, now, gap, urgent=False):
@@ -355,16 +356,22 @@ class Sender:
             return
         r, g, b, dim = self.sent = color
         self.sent_at = now
-        try:
-            self.sock.sendto(json.dumps({"method": "setPilot", "params": {
-                "state": True, "r": r, "g": g, "b": b, "dimming": dim}}).encode(), (self.ip, self.PORT))
-        except OSError:
-            pass
+        white = {"state": True, "dimming": dim}
+        full, plain = (json.dumps({"method": "setPilot", "params": p}).encode()
+                       for p in ({**white, "r": r, "g": g, "b": b}, white))
+        for ip in self.bulbs.ips:
+            try:       # white bulbs refuse colors, so they only get the brightness
+                self.sock.sendto(plain if self.refused.get(ip, 0) >= 3 else full, (ip, self.PORT))
+            except OSError:
+                pass
 
     def check(self, now):
         try:
-            while self.sock.recv(2048):
+            while True:
+                raw, (ip, _) = self.sock.recvfrom(2048)
                 self.heard = now
+                if self.refused.get(ip, 0) < 3:
+                    self.refused[ip] = self.refused.get(ip, 0) + 1 if b'"error"' in raw else 0
         except OSError:
             pass
         if now - self.heard > 5:
@@ -399,7 +406,7 @@ class Sync:
 
     def _run(self):
         try:
-            now = self.bulb.status()          # also finds the bulb's address
+            now = self.bulb.remember()        # also finds the bulbs' addresses
             self.before = self.before or now
             self._session()
         except Exception as e:
@@ -407,14 +414,9 @@ class Sync:
         finally:
             if self.before and self.restore:
                 try:
-                    self._put_back(self.before)
+                    self.bulb.put_back(self.before)
                 except Exception as e:
                     self.error = self.error or str(e)
-
-    def _put_back(self, p):
-        self.bulb.set(**light_params(p))
-        if not p.get("state"):
-            self.bulb.set(state=False)
 
 
 class MusicSync(Sync):
@@ -438,7 +440,7 @@ class MusicSync(Sync):
         now = time.monotonic()
         last_sound = last_check = now
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
-            sender = Sender(sock, self.bulb.ip)
+            sender = Sender(sock, self.bulb)
             while not self._stop.is_set():
                 time.sleep(0.002)
                 now = time.monotonic()

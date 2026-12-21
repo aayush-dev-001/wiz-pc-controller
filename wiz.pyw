@@ -5,6 +5,7 @@ Commands: python wiz.pyw on | off | toggle | status
           python wiz.pyw dim 40 | temp 2700 | color ff8800 | scene Cozy
           python wiz.pyw default        (the default light from Settings)
           python wiz.pyw music | screen (Ctrl+C to stop)
+Commands go to every bulb chosen in the app's Settings.
 """
 import ipaddress
 import json
@@ -47,14 +48,21 @@ class BulbError(Exception):
     pass
 
 
-class Bulb:
-    # The default bulb, read from settings.json. It is known by its MAC, so a
-    # changed IP is fine. None on the first run: then the first bulb found is used.
-    mac = None
-    last_ip = None               # tried first, then the whole network is searched
+class Refused(BulbError):
+    """The bulb answered, but cannot do this. White bulbs refuse colors."""
 
-    def __init__(self):
-        self.ip = None
+
+class Bulb:
+    """One bulb. It is known by its MAC, so a changed IP is fine. Without a MAC,
+    as on the first run, it becomes the first bulb found."""
+
+    def __init__(self, mac=None, ip=None, kind=""):
+        self.mac, self.last_ip, self.kind = mac, ip, kind
+        self.ip = None               # known after the first contact
+        self.ok = None               # did it answer the last time?
+        self.lock = threading.Lock()
+        self.waiting = None          # the command to send once the lock is free
+        self.rest, self.searched = 0, None    # seconds between network searches
 
     @staticmethod
     def _ask(ip, method, params, timeout=0.7, tries=3):
@@ -75,16 +83,16 @@ class Bulb:
                         if addr[0] != ip or reply.get("method") != method:
                             continue
                         if "error" in reply:
-                            raise BulbError(f"Bulb refused: {reply['error'].get('message')}")
+                            raise Refused(f"Bulb refused: {reply['error'].get('message')}")
                         return reply.get("result", {})
                 except OSError:
                     continue
         return None
 
     @staticmethod
-    def _local_ip():
+    def _local_ip(near=None):
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect((Bulb.last_ip or "192.0.2.1", PORT))  # sends nothing, only picks the network card
+            s.connect((near or "192.0.2.1", PORT))  # sends nothing, only picks the network card
             return s.getsockname()[0]
 
     @staticmethod
@@ -99,12 +107,12 @@ class Bulb:
         return sorted(found - {net + ".255"})[:40]
 
     @classmethod
-    def search(cls, mac=None):
+    def search(cls, mac=None, near=None):
         """List bulbs on this network; with `mac`, stop as soon as that one answers."""
         data = json.dumps({"method": "getSystemConfig", "params": {}}).encode()
         found = {}
         try:
-            local = cls._local_ip()
+            local = cls._local_ip(near)
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
                 s.bind((local, 0))
@@ -137,14 +145,18 @@ class Bulb:
         return sorted(found.values(), key=lambda b: b["mac"])
 
     def _find(self):
-        if Bulb.mac and Bulb.last_ip:
-            result = self._ask(Bulb.last_ip, "getSystemConfig", {}, tries=2)
-            if result and result.get("mac") == Bulb.mac:
-                return Bulb.last_ip
-        for bulb in self.search(Bulb.mac):
-            if Bulb.mac in (None, bulb["mac"]):
-                Bulb.mac, Bulb.last_ip = bulb["mac"], bulb["ip"]
-                return bulb["ip"]
+        if self.mac and self.last_ip:
+            result = self._ask(self.last_ip, "getSystemConfig", {}, tries=2)
+            if result and result.get("mac") == self.mac:
+                self.kind = str(result.get("moduleName", self.kind))
+                return self.last_ip
+        if self.searched is None or time.monotonic() - self.searched >= self.rest:
+            found = self.search(self.mac, self.last_ip)
+            self.searched = time.monotonic()
+            for bulb in found:
+                if self.mac in (None, bulb["mac"]):
+                    self.mac, self.last_ip, self.kind = bulb["mac"], bulb["ip"], bulb["kind"]
+                    return bulb["ip"]
         raise BulbError("Bulb not found. Is its power on, and local communication allowed in the WiZ app?")
 
     def call(self, method, params):
@@ -166,6 +178,141 @@ class Bulb:
         return self.call("setPilot", params)
 
 
+LIGHT = {"r", "g", "b", "c", "w", "temp", "sceneId"}
+
+
+def merge_commands(old, new):
+    """One command with the effect of `old` followed by `new`."""
+    if not old or new.get("state") is False:
+        return dict(new)
+    if LIGHT & new.keys():
+        old = {k: v for k, v in old.items() if k not in LIGHT}
+    return {**old, **new}
+
+
+class Bulbs:
+    """All chosen bulbs, used like a single one. Each has its own thread per
+    command, so one without power never holds up the others."""
+
+    MOST = 32
+
+    def __init__(self, saved=()):
+        self.all = [Bulb(**b) for b in saved] or [Bulb()]
+        self.grace = 0.4             # wait this long for the rest once one has answered
+        self.guard = threading.Lock()
+        for b in self.all:
+            b.rest = 30 if len(self.all) > 1 else 0
+
+    @property
+    def ordered(self):
+        """Color bulbs first: the window shows the light of the first that answers."""
+        return sorted(self.all, key=lambda b: "RGB" not in b.kind)
+
+    @property
+    def macs(self):
+        return [b.mac for b in self.all if b.mac]
+
+    @property
+    def ip(self):
+        return next((b.ip for b in self.ordered if b.ip and b.ok), None)
+
+    @property
+    def ips(self):
+        return [ip for b in self.all if (ip := b.ip or b.last_ip)]
+
+    @property
+    def answering(self):
+        return sum(b.ok is True for b in self.all)
+
+    def saved(self):
+        return [{"mac": b.mac, "ip": b.last_ip, "kind": b.kind} for b in self.all if b.mac]
+
+    def _each(self, jobs, work, grace):
+        """Run work(bulb) for all at once. Returns {bulb: result or error}."""
+        ready, done, first = threading.Condition(), {}, None
+
+        def run(b):
+            try:
+                result = work(b)
+                b.ok = True
+            except (BulbError, OSError) as e:
+                result, b.ok = e, isinstance(e, Refused)
+            with ready:
+                done[b] = result
+                ready.notify()
+
+        for b in jobs:
+            threading.Thread(target=run, args=(b,), daemon=True).start()
+        with ready:
+            while len(done) < len(jobs):
+                left = None
+                if grace is not None and any(b.ok for b in done):
+                    first = first or time.monotonic()
+                    left = first + grace - time.monotonic()
+                    if left <= 0 or all(b in done or b.ok is False for b in jobs):
+                        break
+                ready.wait(left)
+            return dict(done)
+
+    def _good(self, results):
+        """Results of the bulbs that did it, or the error if none did."""
+        good = {b: results[b] for b in self.ordered
+                if b in results and not isinstance(results[b], Exception)}
+        if not good:
+            raise next((results[b] for b in self.ordered if b in results),
+                       BulbError("Bulb is not answering."))
+        return good
+
+    def ask_all(self, grace=None):
+        def work(b):
+            with b.lock:
+                return b.status()
+        return self._each(self.all, work, grace)
+
+    def status(self):
+        """The light of the first bulb; on if any of them is on."""
+        good = self._good(self.ask_all(self.grace))
+        return dict(next(iter(good.values())), state=any(p.get("state") for p in good.values()))
+
+    def set(self, **params):
+        jobs = []
+        with self.guard:
+            for b in self.all:
+                if b.waiting is None:     # otherwise a thread is already about to send it
+                    jobs.append(b)
+                b.waiting = merge_commands(b.waiting, params)
+
+        def work(b):
+            with b.lock:
+                with self.guard:
+                    command, b.waiting = b.waiting, None
+                try:
+                    return b.set(**command)
+                except Refused:
+                    basic = {k: v for k, v in command.items() if k in ("state", "dimming")}
+                    if len(self.all) > 1 and 0 < len(basic) < len(command):
+                        b.set(**basic)    # a white bulb still follows on/off and brightness
+                    raise
+
+        if jobs:
+            self._good(self._each(jobs, work, self.grace))
+
+    def remember(self):
+        """Every bulb's light now, for put_back()."""
+        return self._good(self.ask_all(1.0))
+
+    def put_back(self, lights):
+        spare = next(iter(lights.values()))
+
+        def work(b):
+            p = lights.get(b, spare)
+            with b.lock:
+                b.set(**light_params(p))
+                if not p.get("state"):
+                    b.set(state=False)
+        self._good(self._each(self.all, work, None))
+
+
 def rgb(hex_color):
     h = hex_color.lstrip("#")
     if len(h) != 6:
@@ -181,11 +328,11 @@ OPENING = ("nothing", "light", "music", "screen")    # what to do when the app o
 
 
 def load_settings():
-    """Read settings.json, ignoring anything damaged. Also sets the default bulb."""
+    """Read settings.json, ignoring anything damaged."""
     values = {"mode": MODES[0], "speed": 75, "sensitivity": 50, "timing": 90,
               "opening": OPENING[0], "light": None,
               "screen": 0, "screen_speed": 60, "boost": 50, "screen_max": 100,
-              "keys": dict(hotkeys.DEFAULTS)}
+              "keys": dict(hotkeys.DEFAULTS), "bulbs": []}
     try:
         with open(SETTINGS, encoding="utf8") as f:
             saved = json.load(f)
@@ -193,10 +340,12 @@ def load_settings():
         light = saved.get("light")
         if isinstance(light, dict):
             values["light"] = light_params({k: int(v) for k, v in light.items()})
-        bulb = saved.get("bulb")
-        if bulb and bulb.get("mac"):
-            ip = str(ipaddress.IPv4Address(bulb["ip"]))
-            Bulb.mac, Bulb.last_ip = str(bulb["mac"]), ip
+        chosen = {}
+        for b in saved.get("bulbs") or [saved.get("bulb")]:     # older versions kept only one
+            if b and b.get("mac"):
+                chosen[str(b["mac"])] = {"mac": str(b["mac"]), "kind": str(b.get("kind", "")),
+                                         "ip": str(ipaddress.IPv4Address(b["ip"]))}
+        values["bulbs"] = list(chosen.values())[:Bulbs.MOST]
     except (OSError, ValueError, TypeError, AttributeError, KeyError):
         pass
     return values
@@ -240,10 +389,11 @@ def press(action, bulb, saved):
 
 def shortcut_helper():
     """Background process: hands shortcuts to the open app, or does them itself."""
-    bulb = Bulb()
+    bulbs = Bulbs()
     direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def act(action):
+        nonlocal bulbs
         try:
             with open(RUNNING, encoding="utf8") as f:
                 url = f.read().strip()
@@ -253,7 +403,9 @@ def shortcut_helper():
         except (OSError, ValueError):
             pass                       # the app is closed
         saved = load_settings()
-        press(action, bulb, saved)
+        if bulbs.macs != [b["mac"] for b in saved["bulbs"]]:
+            bulbs = Bulbs(saved["bulbs"])
+        press(action, bulbs, saved)
 
     hotkeys.listen(lambda: load_settings()["keys"], SETTINGS, KEY_STATUS, act)
 
@@ -280,7 +432,8 @@ def describe(light):
 
 def command_line(args):
     saved = load_settings()
-    bulb = Bulb()
+    bulb = Bulbs(saved["bulbs"])
+    bulb.grace = None                # nothing runs on after this, so wait for every bulb
     if args[0].lower() == "keys":
         return shortcut_helper()
     if args[0].lower() in ("music", "screen"):
@@ -318,7 +471,11 @@ def command_line(args):
         bulb.set(**saved["light"])
     elif cmd != "status":
         raise ValueError(__doc__)
-    print(json.dumps(bulb.status()))
+    results = bulb.ask_all()
+    if len(results) == 1:
+        print(json.dumps(bulb._good(results).popitem()[1]))
+    for b in bulb.all if len(results) > 1 else ():
+        print(b.mac, results[b] if isinstance(results[b], Exception) else json.dumps(results[b]))
 
 
 class App:
@@ -328,9 +485,9 @@ class App:
              "bulb.webp": ("bulb.webp", "image/webp"), "core.webp": ("core.webp", "image/webp"),
              "icon.png": ("icon.png", "image/png")}
 
-    def __init__(self, bulb=None):
+    def __init__(self):
         self.settings = load_settings()
-        self.bulb = bulb or Bulb()
+        self.bulb = Bulbs(self.settings.pop("bulbs"))
         self.found = []              # bulbs from the last search
         self.pilot, self.error, self.sync = None, None, None
         self.pending = {}            # newest value per control, so sliders never lag
@@ -341,25 +498,26 @@ class App:
 
     # ----- bulb -----
     def worker(self):
-        first = True                     # connect at once when the app opens
         while True:
             with self.wake:
-                if not self.pending and not first:
-                    self.wake.wait(4)        # then look for changes made on the phone
-                first = False
+                # connect at once to new bulbs, then look for changes made on the phone
+                if not self.pending and (self.pilot or self.error or self.sync):
+                    self.wake.wait(4)
                 if self.sync:
                     self.pending.clear()
                     continue
                 params = self.pending.pop(next(iter(self.pending)), None) if self.pending else None
+            bulb = self.bulb
             try:
                 if params:
-                    self.bulb.set(**params)
+                    bulb.set(**params)
                 if not self.pending:
-                    pilot = self.bulb.status()
-                    if not self.pending and not self.sync:
+                    pilot = bulb.status()
+                    if not self.pending and not self.sync and bulb is self.bulb:
                         self.pilot, self.error = pilot, None
             except (BulbError, OSError) as e:
-                self.error = str(e)
+                if bulb is self.bulb:        # otherwise other bulbs were chosen meanwhile
+                    self.error = str(e)
 
     def send(self, key, **params):
         self.stop_sync(restore=False)       # a manual choice takes over from the music
@@ -379,7 +537,7 @@ class App:
                 before = self.sync.before        # switching: remember the original light
                 self.sync.stop(restore=False)
             self.error = None
-            sync = kind(type(self.bulb)())
+            sync = kind(self.bulb)
             sync.before = before
             apply_settings(sync, self.settings)
             sync.start()
@@ -424,19 +582,21 @@ class App:
     def save(self):
         try:
             with open(SETTINGS + ".new", "w", encoding="utf8") as f:
-                json.dump(dict(self.settings, bulb={"mac": Bulb.mac, "ip": Bulb.last_ip}), f, indent=1)
+                json.dump(dict(self.settings, bulbs=self.bulb.saved()), f, indent=1)
             os.replace(SETTINGS + ".new", SETTINGS)      # never leaves a half-written file
         except OSError:
             pass
 
     # ----- defaults -----
-    def use_bulb(self, mac):
-        chosen = next(b for b in self.found if b["mac"] == mac)
+    def use_bulbs(self, macs):
+        known = {b["mac"]: b for b in self.bulb.saved() + self.found}
+        chosen = [known[mac] for mac in dict.fromkeys(macs)][:Bulbs.MOST]
+        if not chosen:
+            raise ValueError("Choose at least one bulb")
         self.stop_sync()
         with self.wake:
             self.pending.clear()
-            Bulb.mac, Bulb.last_ip = chosen["mac"], chosen["ip"]
-            self.bulb, self.pilot, self.error = type(self.bulb)(), None, None
+            self.bulb, self.pilot, self.error = Bulbs(chosen), None, None
             self.wake.notify()
         self.save()
 
@@ -484,8 +644,8 @@ class App:
             if msg.get("save"):
                 self.save()
                 self.set_shortcuts(was_on)
-        elif what == "bulb":
-            self.use_bulb(value)
+        elif what == "bulbs":
+            self.use_bulbs(value)
         elif what == "keep light":
             self.keep_light()
         elif what == "default light":
@@ -517,7 +677,8 @@ class App:
                 "sync": ("screen" if isinstance(sync, ScreenSync) else "music") if sync else None,
                 "live": sync.color if sync else None,
                 "level": round(sync.level, 3) if sync else 0, "settings": self.settings,
-                "light": describe(self.settings["light"]), "mac": Bulb.mac,
+                "light": describe(self.settings["light"]), "macs": self.bulb.macs,
+                "bulbs": len(self.bulb.all), "answering": self.bulb.answering,
                 "taken": self.taken()}
 
     def serve(self):
@@ -546,8 +707,14 @@ class App:
                 if page == "events":
                     return self.events()
                 if page == "bulbs":
-                    app.found = type(app.bulb).search()
-                    return self.reply(200, json.dumps(app.found).encode(), "application/json")
+                    here = Bulb.search(near=app.bulb.ip)
+                    macs = {b["mac"] for b in here}
+                    # keep listing known bulbs without power, so they can still be chosen
+                    known = {b["mac"]: b for b in app.found + app.bulb.saved()}
+                    away = [b for b in known.values() if b["mac"] not in macs]
+                    app.found = here + away
+                    answer = here + [dict(b, away=True) for b in away]
+                    return self.reply(200, json.dumps(answer).encode(), "application/json")
                 if page == "screens":
                     return self.reply(200, json.dumps(monitors()).encode(), "application/json")
                 if page not in app.FILES:
