@@ -1,0 +1,517 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WiZ Controller</title>
+<link rel="icon" href="icon.png">
+<style>
+@property --c { syntax: "<color>"; inherits: true; initial-value: #ffd9a8; }
+@property --k { syntax: "<number>"; inherits: true; initial-value: 0; }
+:root {
+  color-scheme: dark;
+  --ink: #f1efea; --soft: #b3b1ac; --line: #ffffff1c; --glass: #141516b8;
+  --on: #111;
+  transition: --c .45s ease-out, --k .45s ease-out;
+}
+:root.live { transition: none; }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body {
+  background: #060607; color: var(--ink); overflow: hidden; user-select: none;
+  font: 400 15px/1.35 Bahnschrift, "Segoe UI Variable Text", "Segoe UI", sans-serif;
+}
+button, input { font: inherit; color: inherit; }
+button { background: none; border: 0; cursor: pointer; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+/* the room is lit by the bulb's real color */
+.room, .room::before, .room::after { position: fixed; inset: 0; }
+.room { background: url(room.jpg) left center / cover; isolation: isolate; }
+.room::before { content: ""; background: color-mix(in srgb, var(--c) 88%, white); mix-blend-mode: multiply; }
+.room::after { content: ""; background: #050506; opacity: calc(.86 - .8 * var(--k)); }
+.halo {
+  position: fixed; left: 24vw; top: 46vh; width: 110vh; height: 110vh; translate: -50% -50%;
+  background: radial-gradient(closest-side, var(--c), transparent); mix-blend-mode: screen;
+  opacity: calc(.5 * var(--k)); pointer-events: none;
+}
+
+main { position: relative; height: 100%; display: grid; grid-template-columns: 48% 1fr; }
+.stage { position: relative; display: grid; place-items: center; min-width: 0; }
+header { position: absolute; left: 28px; top: 24px; right: 20px; display: flex; gap: 10px; align-items: center; }
+header b { font-size: 19px; font-weight: 600; }
+#link { color: var(--soft); font-size: 14px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#link.bad { color: #ff9c8f; }
+
+.dial { position: relative; width: min(43vw, 70vh); aspect-ratio: 1; margin-top: -4vh; }
+.dial svg { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; touch-action: none; }
+#track, #arc, #grab { fill: none; stroke-linecap: round; }
+#track { stroke: #ffffff26; stroke-width: 3; }
+#arc { stroke: var(--c); stroke-width: 6; filter: drop-shadow(0 0 7px var(--c)); }
+#grab { stroke: transparent; stroke-width: 44; cursor: grab; pointer-events: stroke; outline: none; }
+#grab:active { cursor: grabbing; }
+#grab:focus-visible { outline: none; }
+#grab:focus-visible ~ #knob { stroke: var(--ink); stroke-width: 5; }
+#knob { fill: var(--ink); pointer-events: none; }
+#power { position: absolute; inset: 7%; isolation: isolate; filter: brightness(calc(.2 + .9 * var(--k))); border-radius: 45%; transition: scale .25s; }
+#power:hover { scale: 1.02; } #power:active { scale: .985; }
+#power img { width: 100%; height: 100%; display: block; }
+#power .hot { position: absolute; inset: 0; z-index: 1; opacity: calc(.95 * var(--k));
+  background: color-mix(in srgb, var(--c) 42%, white); -webkit-mask: url(core.webp) center / 100% 100%; mask: url(core.webp) center / 100% 100%; }
+#power::after {
+  content: ""; position: absolute; inset: 0; mix-blend-mode: multiply;
+  background: color-mix(in srgb, var(--c) 86%, white);
+  -webkit-mask: url(bulb.webp) center / 100% 100%; mask: url(bulb.webp) center / 100% 100%;
+}
+.read { position: absolute; bottom: 4.5vh; left: 0; right: 0; text-align: center; }
+.read strong { display: block; font-size: clamp(44px, 9vh, 72px); line-height: 1; font-weight: 300; font-variant-numeric: tabular-nums; }
+.read span { color: var(--soft); }
+
+.deck { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 14px; padding: 20px 20px 20px 0; min-height: 0; }
+.panel {
+  background: var(--glass); border: 1px solid var(--line); border-radius: 22px; padding: 18px 20px;
+  backdrop-filter: blur(22px) saturate(1.3); min-height: 0; min-width: 0;
+}
+.light { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 16px; }
+.tabs { display: flex; gap: 4px; padding: 4px; border-radius: 14px; background: #00000052; }
+.tabs button { flex: 1; padding: 8px 6px; border-radius: 10px; color: var(--soft); transition: background .2s, color .2s; white-space: nowrap; }
+.tabs button:hover { color: var(--ink); }
+.tabs [aria-selected=true], .tabs [aria-pressed=true] { background: #ffffff1f; color: var(--ink); }
+.view { min-height: 0; } .view[hidden] { display: none !important; }
+
+#v-color { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 14px; }
+.pad { position: relative; border-radius: 14px; cursor: crosshair; touch-action: none; min-height: 90px;
+  background: linear-gradient(#fff0, #fff), linear-gradient(90deg, red, #ff0, #0f0, #0ff, #00f, #f0f, red); }
+.pad i { position: absolute; width: 24px; height: 24px; margin: -12px; border-radius: 50%; border: 3px solid #fff; box-shadow: 0 0 0 1.5px #0009, 0 3px 12px #000a; pointer-events: none; }
+.row { display: flex; gap: 9px; align-items: center; }
+.sw { flex: 1; height: 34px; border-radius: 10px; background: var(--s); transition: translate .2s; }
+.sw:hover { translate: 0 -3px; }
+#hex { width: 96px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: #0006; text-align: center; user-select: text; }
+
+#v-white { display: grid; align-content: center; gap: 22px; }
+#temp { height: 74px; border-radius: 14px; background: linear-gradient(90deg, #ff9b3d, #ffc987 25%, #fff0df 58%, #dfe9ff); }
+#temp::-webkit-slider-runnable-track { height: 74px; background: none; }
+#temp::-webkit-slider-thumb { width: 10px; height: 58px; margin-top: 8px; border-radius: 6px; background: #151515; box-shadow: 0 0 0 3px #fff; }
+.four { display: grid; grid-template-columns: repeat(4, 1fr); gap: 9px; }
+.four button { padding: 11px 4px; border-radius: 12px; border: 1px solid var(--line); background: #0004; }
+.four button:hover { background: #ffffff1a; }
+.four small { display: block; color: var(--soft); font-size: 13px; }
+
+#v-scenes { overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); grid-auto-rows: 54px; gap: 9px; scrollbar-width: thin; scrollbar-color: #ffffff40 transparent; padding: 2px 6px 2px 2px; }
+.scene { position: relative; overflow: hidden; border-radius: 12px; text-align: left; padding: 0 12px; background: linear-gradient(90deg, #000b, #0004), var(--g); text-shadow: 0 1px 4px #000; transition: filter .2s; }
+.scene:hover { filter: brightness(1.3); }
+.scene[aria-pressed=true] { box-shadow: inset 0 0 0 2px var(--ink); }
+
+.music { display: grid; gap: 14px; }
+.kinds { flex: none; width: 172px; align-items: stretch; }
+.sview { display: grid; gap: 14px; } .sview[hidden] { display: none; }
+.top { display: flex; gap: 12px; align-items: stretch; height: 62px; }
+#sync { flex: none; width: 116px; border-radius: 14px; background: #f1efea; color: #111; font-weight: 600; font-size: 16px; }
+.live #sync { background: var(--c); color: var(--on); }
+#ribbon { flex: 1; min-width: 0; width: 100%; height: 62px; border-radius: 14px; background: #00000052; }
+.knobs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
+.knobs label { display: grid; gap: 5px; font-size: 14px; }
+.knobs span { display: flex; justify-content: space-between; }
+.knobs output { font-variant-numeric: tabular-nums; }
+.knobs small { color: var(--soft); font-size: 13px; }
+
+input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 22px; background: none; cursor: pointer; margin: 0; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; border-radius: 4px; background: linear-gradient(90deg, var(--ink) var(--p, 50%), #ffffff30 0); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 18px; height: 18px; margin-top: -7px; border-radius: 50%; background: var(--ink); box-shadow: 0 2px 8px #000a; }
+
+@media (max-width: 820px) {
+  body { overflow: auto; }
+  main { grid-template-columns: 1fr; grid-template-rows: 62vh auto; height: auto; }
+  .halo { left: 50vw; top: 30vh; }
+  .dial { width: min(80vw, 42vh); margin-top: -9vh; }
+  .deck { padding: 0 14px 14px; grid-template-rows: 340px auto; }
+  .knobs { grid-template-columns: 1fr; gap: 10px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, :root { transition: none !important; }
+  .live .halo { display: none; } .live .room::after { opacity: .5; }
+}
+.hbtn { flex: none; padding: 8px 14px; border-radius: 12px; background: #0006; border: 1px solid var(--line); font-size: 14px; }
+#kbd { margin-left: auto; }
+.hbtn:hover { background: #ffffff1f; }
+dialog { position: fixed; inset: 0; margin: auto; width: min(560px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow: auto; color: var(--ink);
+  background: #17181af2; border: 1px solid var(--line); border-radius: 24px; padding: 24px; box-shadow: 0 30px 90px #000; }
+dialog { scrollbar-width: thin; scrollbar-color: #ffffff55 transparent; }
+dialog::backdrop { background: #000a; backdrop-filter: blur(5px); }
+dialog[open] { display: grid; gap: 24px; }
+dialog h1 { font-size: 23px; font-weight: 600; } dialog h2 { font-size: 16px; font-weight: 600; }
+dialog section { display: grid; gap: 10px; } dialog p { color: var(--soft); font-size: 14px; }
+.bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.btn { padding: 9px 15px; border-radius: 11px; border: 1px solid var(--line); background: #ffffff12; white-space: nowrap; }
+.btn:hover:not(:disabled) { background: #ffffff24; } .btn:disabled { opacity: .4; cursor: default; }
+.btn.main { background: var(--ink); color: #111; font-weight: 600; }
+.pick { display: flex; justify-content: space-between; gap: 12px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); text-align: left; width: 100%; }
+.pick:hover { background: #ffffff12; } .pick[aria-pressed=true] { border-color: var(--ink); background: #ffffff1a; }
+.pick span { color: var(--soft); font-size: 14px; }
+#bulbs { display: grid; gap: 8px; }
+#keys { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 18px; }
+#keys div { display: flex; justify-content: space-between; align-items: center; gap: 8px; font-size: 14px; }
+#keys .btn { font-size: 14px; padding: 7px 10px; } #keys .taken { border-color: #ff9c8f; }
+#keys-on[aria-checked=true] { background: var(--ink); color: #111; font-weight: 600; }
+dialog[open] { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 560px) { #opening { flex-direction: column; } dialog .bar { flex-wrap: wrap; } #keys { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="room"></div><div class="halo"></div>
+<main>
+  <section class="stage">
+    <header><b>WiZ</b><span id="link" role="status">Looking for the bulb...</span><button class="hbtn" id="kbd">Shortcuts</button><button class="hbtn" id="gear">Settings</button></header>
+    <div class="dial">
+      <svg viewBox="0 0 400 400">
+        <path id="track"/><path id="arc"/>
+        <path id="grab" tabindex="0" role="slider" aria-label="Brightness" aria-valuemin="10" aria-valuemax="100"/>
+        <circle id="knob" r="10"/>
+      </svg>
+      <button id="power" aria-label="Turn bulb on or off" title="On / off (Ctrl+Space)"><img src="bulb.webp" alt="" draggable="false"><i class="hot"></i></button>
+    </div>
+    <div class="read"><strong id="num">--</strong><span id="what">&nbsp;</span></div>
+  </section>
+  <section class="deck">
+    <div class="panel light">
+      <div class="tabs" role="tablist">
+        <button role="tab" data-v="color" aria-selected="true">Color</button>
+        <button role="tab" data-v="white" aria-selected="false">White</button>
+        <button role="tab" data-v="scenes" aria-selected="false">Scenes</button>
+      </div>
+      <div class="view" id="v-color">
+        <div class="pad" id="pad"><i id="dot"></i></div>
+        <div class="row" id="swatches"><input id="hex" maxlength="7" spellcheck="false" aria-label="Color code" placeholder="#ff8800"></div>
+      </div>
+      <div class="view" id="v-white" hidden>
+        <input type="range" id="temp" min="2200" max="6500" step="100" aria-label="White temperature">
+        <div class="four" id="whites"></div>
+      </div>
+      <div class="view" id="v-scenes" hidden></div>
+    </div>
+    <div class="panel music">
+      <div class="top">
+        <div class="tabs kinds" id="kinds" role="group" aria-label="Sync source"><button data-k="music" aria-pressed="true">Music</button><button data-k="screen" aria-pressed="false">Screen</button></div>
+        <button id="sync">Start sync</button>
+        <canvas id="ribbon" aria-hidden="true"></canvas>
+      </div>
+      <div class="sview" id="s-music">
+      <div class="tabs" id="modes" role="group" aria-label="Music mode"></div>
+      <div class="knobs">
+        <label><span>Timing <output id="o-timing"></output></span><input type="range" id="timing" min="0" max="250" step="5"><small>Light late? Move right</small></label>
+        <label><span>Flash speed <output id="o-speed"></output></span><input type="range" id="speed" min="0" max="100"><small>Higher is sharper</small></label>
+        <label><span>Sensitivity <output id="o-sensitivity"></output></span><input type="range" id="sensitivity" min="0" max="100"><small>Higher catches more beats</small></label>
+      </div>
+      </div>
+      <div class="sview" id="s-screen" hidden>
+      <div class="tabs" id="screens" role="group" aria-label="Which screen"><button data-n="0">Main screen</button></div>
+      <div class="knobs">
+        <label><span>Response <output id="o-screen_speed"></output></span><input type="range" id="screen_speed" min="0" max="100"><small>Higher follows faster</small></label>
+        <label><span>Color boost <output id="o-boost"></output></span><input type="range" id="boost" min="0" max="100"><small>Higher is more vivid</small></label>
+        <label><span>Max brightness <output id="o-screen_max"></output></span><input type="range" id="screen_max" min="10" max="100"><small>Lower for dark rooms</small></label>
+      </div>
+      </div>
+    </div>
+  </section>
+</main>
+<dialog id="prefs" aria-labelledby="prefs-title">
+  <div class="bar"><h1 id="prefs-title">Settings</h1><button class="btn main" id="done">Done</button></div>
+  <section id="shortcuts">
+    <div class="bar"><div><h2>Keyboard shortcuts</h2><p>Work even when this app is closed. Starts with Windows.</p></div><button class="btn" id="keys-on" role="switch"></button></div>
+    <div id="keys"></div>
+    <p id="keys-note" role="status"></p>
+  </section>
+  <section>
+    <h2>When the app opens</h2>
+    <div class="tabs" id="opening" role="group" aria-label="When the app opens">
+      <button data-o="nothing">Leave as it is</button><button data-o="light">Default light</button><button data-o="music">Music sync</button><button data-o="screen">Screen sync</button>
+    </div>
+    <p id="opening-note"></p>
+  </section>
+  <section>
+    <h2>Default light</h2>
+    <div class="bar"><p id="light-now"></p><div class="row"><button class="btn" id="try">Turn on</button><button class="btn" id="keep">Save current light</button></div></div>
+  </section>
+  <section>
+    <div class="bar"><h2>Default bulb</h2><button class="btn" id="find">Search again</button></div>
+    <div id="bulbs"></div>
+  </section>
+  <section>
+    <div class="bar"><div><h2>Sync settings</h2><p>Your music and screen sync sliders are remembered.</p></div><button class="btn" id="reset">Reset to original</button></div>
+  </section>
+</dialog>
+<script>
+const $ = id => document.getElementById(id), root = document.documentElement;
+const SCENES = {
+  Ocean:"#0047ff,#00d9c8", Romance:"#ff1f5a,#a0124f", Sunset:"#ff5a1f,#ffb03b", Party:"#ff00a8,#00c2ff,#ffe600",
+  Fireplace:"#ff3b00,#ff9a2e", Cozy:"#ff9340,#ffc98a", Forest:"#0b7a35,#8fd14f", "Pastel colors":"#ffb3d1,#b3d9ff,#d6ffb8",
+  Bedtime:"#7a3b12,#d98a4a", "Warm white":"#ffc27a,#ffdcb0", Daylight:"#fff3e2,#f3f6ff", "Cool white":"#dbe8ff,#f5f9ff",
+  "Night light":"#6b3410,#b0672c", Focus:"#e6f0ff,#a9ccff", Relax:"#ffad66,#e58fb0", "True colors":"#ffffff,#ffe9d0",
+  "TV time":"#2b3fff,#7c5cff", Spring:"#7be04b,#ff9fd0", Summer:"#ffd21f,#2fc4ff", Fall:"#c4480c,#e8a21c",
+  "Deep dive":"#001f8f,#0090c9", Jungle:"#0a5c2a,#b5d61e", Mojito:"#58e08a,#d8ff7a", Club:"#8a00ff,#ff0066",
+  Christmas:"#d8121f,#0f9a3c", Halloween:"#ff6a00,#5a0fa8", Candlelight:"#ff8a24,#ffbe63", "Golden white":"#ffbf4d,#ffe3a1",
+  Pulse:"#ff2a2a,#ff9f9f", Steampunk:"#a8561c,#e0b05a" };
+let S = null, hold = {}, lastBeats = 0;
+const held = k => (hold[k] || 0) > performance.now();
+const touch = k => hold[k] = performance.now() + 900;
+
+// newest value wins, one request at a time
+let queued = {}, busy = false;
+async function send(msg) {
+  queued[msg.do] = msg;
+  if (busy) return;
+  busy = true;
+  for (let k; (k = Object.keys(queued)[0]);) {
+    const m = queued[k]; delete queued[k];
+    try { await fetch("api", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(m) }); }
+    catch { offline(); }
+  }
+  busy = false;
+}
+const offline = () => { $("link").textContent = "App closed. Open it again from the shortcut."; $("link").className = "bad"; };
+
+const hexOf = a => "#" + a.map(v => Math.round(v).toString(16).padStart(2, "0")).join("");
+const rgbOf = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16));
+function white(k) {                       // color temperature -> screen color
+  const t = k / 100, c = v => Math.max(0, Math.min(255, v));
+  return t <= 66 ? [255, c(99.47 * Math.log(t) - 161.12), c(138.52 * Math.log(t - 10) - 305.04)] : [255, 249, 253];
+}
+function light(rgb, k) {
+  root.style.setProperty("--c", `rgb(${rgb.join()})`);
+  root.style.setProperty("--k", k);
+  root.style.setProperty("--on", rgb[0] * .3 + rgb[1] * .59 + rgb[2] * .11 > 115 ? "#111" : "#fff");
+}
+
+// brightness ring: 280 degrees, open at the bottom
+const at = (a, r = 188) => [200 + r * Math.sin(a), 200 - r * Math.cos(a)], A0 = -140 * Math.PI / 180, SPAN = 280 * Math.PI / 180;
+const arc = f => { const [x, y] = at(A0), [X, Y] = at(A0 + SPAN * f); return `M${x} ${y}A188 188 0 ${SPAN * f > Math.PI ? 1 : 0} 1 ${X} ${Y}`; };
+$("track").setAttribute("d", arc(1)); $("grab").setAttribute("d", arc(1));
+function ring(dim, on) {
+  const f = (dim - 10) / 90, [x, y] = at(A0 + SPAN * f);
+  $("arc").setAttribute("d", arc(Math.max(f, .001))); $("arc").style.opacity = on ? 1 : .25;
+  $("knob").setAttribute("cx", x); $("knob").setAttribute("cy", y);
+  $("grab").setAttribute("aria-valuenow", dim);
+  $("num").textContent = on ? dim : "Off";
+}
+function setDim(d) { d = Math.max(10, Math.min(100, Math.round(d))); touch("light"); S.dim = d; S.on = true; draw(); send({ do: "dim", value: d }); }
+function drag(el, fn) {
+  el.addEventListener("pointerdown", e => { if (!S) return; el.setPointerCapture(e.pointerId); fn(e); });
+  el.addEventListener("pointermove", e => el.hasPointerCapture(e.pointerId) && fn(e));
+}
+drag($("grab"), e => {
+  const b = $("track").ownerSVGElement.getBoundingClientRect();
+  const a = Math.atan2(e.clientX - b.x - b.width / 2, b.y + b.height / 2 - e.clientY);
+  setDim(10 + 90 * Math.max(0, Math.min(1, (a - A0) / SPAN)));
+});
+$("grab").addEventListener("keydown", e => {
+  const d = { ArrowUp: 2, ArrowRight: 2, ArrowDown: -2, ArrowLeft: -2, PageUp: 10, PageDown: -10 }[e.key];
+  if (d && S) { e.preventDefault(); setDim(S.dim + d); }
+});
+document.querySelector(".dial").addEventListener("wheel", e => { if (S) { e.preventDefault(); setDim(S.dim - Math.sign(e.deltaY) * 4); } }, { passive: false });
+
+function draw() {
+  if (!S || S.sync) return;
+  const rgb = S.scene ? rgbOf(SCENES[S.scene]?.split(",")[0] || "#ffd9a8") : S.temp ? white(S.temp) : S.rgb || [255, 217, 168];
+  light(rgb, S.on ? .35 + .65 * S.dim / 100 : 0);
+  ring(S.dim, S.on);
+  $("what").textContent = !S.on ? "Click the bulb to turn it on" : S.scene || (S.temp ? S.temp + " K white" : hexOf(rgb));
+  if (S.temp) $("temp").value = S.temp;
+  $("dot").hidden = !S.rgb || !!S.scene;
+  if (S.rgb && !S.scene && !held("light")) place(S.rgb);
+  document.querySelectorAll(".scene").forEach(b => b.setAttribute("aria-pressed", b.dataset.n === S.scene));
+}
+function choose(patch, msg) {
+  if (!S) return;
+  touch("light"); Object.assign(S, { on: true, sync: false, scene: null, temp: null, rgb: null }, patch);
+  root.classList.remove("live"); draw(); send(msg);
+}
+
+// color pad: hue across, white mixed in downwards
+function place([r, g, b]) {
+  const hi = Math.max(r, g, b) || 1, lo = Math.min(r, g, b), d = hi - lo;
+  let h = !d ? 0 : hi === r ? ((g - b) / d + 6) % 6 : hi === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  $("dot").style.left = h / 6 * 100 + "%"; $("dot").style.top = lo / hi * 100 + "%";
+  if (document.activeElement !== $("hex")) $("hex").value = hexOf([r, g, b]);
+}
+const color = rgb => { choose({ rgb }, { do: "color", value: hexOf(rgb) }); place(rgb); };
+drag($("pad"), e => {
+  const b = $("pad").getBoundingClientRect(), u = v => Math.max(0, Math.min(1, v));
+  const h = u((e.clientX - b.x) / b.width) * 6, w = u((e.clientY - b.y) / b.height);
+  color([5, 3, 1].map(n => { const k = (n + h) % 6, v = 1 - Math.max(0, Math.min(k, 4 - k, 1)); return 255 * (v + (1 - v) * w); }));
+  $("dot").style.left = h / 6 * 100 + "%"; $("dot").style.top = w * 100 + "%";
+});
+["#ff0000", "#ff6a00", "#ffd000", "#00ff00", "#00d5ff", "#0033ff", "#a000ff", "#ff0080"].forEach(c => {
+  const b = document.createElement("button"); b.className = "sw"; b.style.setProperty("--s", c); b.setAttribute("aria-label", "Color " + c);
+  b.onclick = () => color(rgbOf(c)); $("hex").before(b);
+});
+$("hex").onchange = () => { const m = $("hex").value.trim().match(/^#?([0-9a-f]{6})$/i); if (m) color(rgbOf("#" + m[1])); else if (S?.rgb) $("hex").value = hexOf(S.rgb); };
+
+const temp = v => { choose({ temp: v }, { do: "temp", value: v }); $("temp").value = v; };
+$("temp").oninput = e => temp(+e.target.value);
+[["Candle", 2200], ["Warm", 2700], ["Neutral", 4000], ["Daylight", 6500]].forEach(([n, v]) => {
+  const b = document.createElement("button"); b.innerHTML = `${n}<small>${v} K</small>`; b.onclick = () => temp(v); $("whites").append(b);
+});
+for (const [n, g] of Object.entries(SCENES)) {
+  const b = document.createElement("button"); b.className = "scene"; b.dataset.n = b.textContent = n;
+  b.style.setProperty("--g", `linear-gradient(100deg, ${g})`);
+  b.onclick = () => choose({ scene: n }, { do: "scene", value: n }); $("v-scenes").append(b);
+}
+document.querySelectorAll("[role=tab]").forEach(t => t.onclick = () => {
+  document.querySelectorAll("[role=tab]").forEach(x => { x.setAttribute("aria-selected", x === t); $("v-" + x.dataset.v).hidden = x !== t; });
+});
+
+const power = () => { if (!S) return; touch("light"); const on = S.sync ? false : !S.on; S.sync = false; root.classList.remove("live"); S.on = on; draw(); send({ do: "power", value: on }); };
+$("power").onclick = power;
+
+// music
+let kind = "music";
+const start = k => { if (S) send({ do: k, value: S.sync !== k }); };
+const music = () => start("music");
+$("sync").onclick = () => start(kind);
+function view(k) {
+  kind = k;
+  document.querySelectorAll("#kinds button").forEach(b => b.setAttribute("aria-pressed", b.dataset.k === k));
+  $("s-music").hidden = k !== "music"; $("s-screen").hidden = k !== "screen";
+  if (S) label();
+}
+const label = () => { const on = S.sync === kind; $("sync").textContent = on ? "Stop sync" : S.sync ? "Switch" : "Start sync"; $("sync").title = kind === "music" ? "Ctrl+M" : ""; };
+document.querySelectorAll("#kinds button").forEach(b => b.onclick = () => view(b.dataset.k));
+fetch("screens").then(r => r.json()).then(list => {
+  if (list.length > 1) $("screens").replaceChildren(...list.map((m, i) => {
+    const b = document.createElement("button"); b.dataset.n = i; b.textContent = i ? "Screen " + (i + 1) : "Main screen"; return b;
+  }));
+  document.querySelectorAll("#screens button").forEach(b => b.onclick = () => { S.settings.screen = +b.dataset.n; settings(true); });
+  if (S) knobs();
+}).catch(() => { });
+["Beat colors", "Bass / Mid / High", "Smooth flow"].forEach(m => {
+  const b = document.createElement("button"); b.textContent = m; b.dataset.m = m;
+  b.onclick = () => { S.settings.mode = m; settings(true); }; $("modes").append(b);
+});
+const KNOBS = ["timing", "speed", "sensitivity", "screen_speed", "boost", "screen_max"];
+function settings(save) {
+  touch("settings"); knobs(); send({ do: "settings", value: S.settings, save });
+}
+function knobs() {
+  for (const k of KNOBS) {
+    const el = $(k), v = S.settings[k]; el.value = v; el.style.setProperty("--p", (v - el.min) / (el.max - el.min) * 100 + "%");
+    $("o-" + k).textContent = k === "timing" ? v + " ms" : v;
+  }
+  document.querySelectorAll("#modes button").forEach(b => b.setAttribute("aria-pressed", b.dataset.m === S.settings.mode));
+  document.querySelectorAll("#screens button").forEach((b, i, all) => b.setAttribute("aria-pressed", i === Math.min(S.settings.screen, all.length - 1)));
+}
+for (const k of KNOBS) {
+  $(k).oninput = e => { S.settings[k] = +e.target.value; settings(false); };
+  $(k).onchange = () => settings(true);
+}
+addEventListener("keydown", e => {
+  if (!e.ctrlKey || e.repeat) return;
+  if (e.code === "Space") { e.preventDefault(); power(); }
+  if (e.code === "KeyM") { e.preventDefault(); music(); }
+});
+
+// settings
+function prefs() {
+  if (!S) return;
+  document.querySelectorAll("#opening button").forEach(b => b.setAttribute("aria-pressed", b.dataset.o === S.settings.opening));
+  $("opening-note").textContent = S.settings.opening === "light" && !S.light ? "Save a default light below first." : "";
+  $("light-now").textContent = S.light || "Not saved yet";
+  $("try").disabled = !S.light; $("keep").disabled = !S.on || !S.ip || S.sync;
+  $("keep").title = S.sync ? "Stop sync first" : !S.on ? "Turn the bulb on first" : "";
+  if (!recording) keyrows();
+  document.querySelectorAll("#bulbs .pick").forEach(b => b.setAttribute("aria-pressed", b.dataset.mac === S.mac));
+}
+const KEYNAMES = { toggle: "On / off", brighter: "Brighter", dimmer: "Dimmer", default: "Default light" };
+let recording = null;
+for (const [k, n] of Object.entries(KEYNAMES)) {
+  const row = document.createElement("div"), b = document.createElement("button");
+  b.className = "btn"; b.dataset.key = k; row.append(n, b); $("keys").append(row);
+  b.onclick = () => { recording = recording === k ? null : k; keyrows(recording ? "Press the new shortcut, with Ctrl or Alt. Esc cancels." : ""); };
+}
+function keyrows(note) {
+  const K = S.settings.keys;
+  $("keys-on").textContent = K.on ? "On" : "Off"; $("keys-on").setAttribute("aria-checked", K.on); $("keys-on").setAttribute("aria-label", "Keyboard shortcuts");
+  document.querySelectorAll("#keys .btn").forEach(b => {
+    b.textContent = recording === b.dataset.key ? "Press keys..." : K[b.dataset.key];
+    b.classList.toggle("taken", K.on && S.taken.includes(b.dataset.key));
+  });
+  if (note !== undefined) $("keys-note").textContent = note;
+  else if (!recording) $("keys-note").textContent = K.on && S.taken.length ? "The outlined shortcut is used by another program. Click it to choose a different one." : "";
+}
+$("keys-on").onclick = () => { S.settings.keys = { ...S.settings.keys, on: !S.settings.keys.on }; settings(true); keyrows(); };
+addEventListener("keydown", e => {
+  if (!recording) return;
+  e.preventDefault(); e.stopImmediatePropagation();
+  if (e.key === "Escape") { recording = null; return keyrows(""); }
+  if (["Control", "Alt", "Shift", "Meta", "AltGraph"].includes(e.key)) return;
+  const key = e.code.match(/^(?:Key|Digit)(.)$/)?.[1] || e.code.match(/^Arrow(.+)$/)?.[1] || (/^(F\d+|PageUp|PageDown|Home|End|Insert)$/.test(e.code) ? e.code : null);
+  if (!key || e.metaKey || !(e.ctrlKey || e.altKey)) return keyrows("Use Ctrl or Alt with a letter, number, arrow or F key.");
+  const text = [e.ctrlKey && "Ctrl", e.altKey && "Alt", e.shiftKey && "Shift", key].filter(Boolean).join("+");
+  if (Object.keys(KEYNAMES).some(k => k !== recording && S.settings.keys[k] === text)) return keyrows(text + " is already used here. Try another.");
+  S.settings.keys = { ...S.settings.keys, [recording]: text }; recording = null; settings(true); keyrows("");
+}, true);
+$("prefs").addEventListener("close", () => recording = null);
+async function find() {
+  $("find").disabled = true; $("find").textContent = "Searching...";
+  let list = [];
+  try { list = await (await fetch("bulbs")).json(); } catch { }
+  $("bulbs").replaceChildren(...list.map(b => {
+    const el = document.createElement("button"), at = document.createElement("span");
+    el.className = "pick"; el.dataset.mac = b.mac; at.textContent = b.ip;
+    el.append((/RGB/.test(b.kind) ? "Color bulb " : /TW/.test(b.kind) ? "White bulb " : "WiZ device ") + b.mac.slice(-4), at);
+    el.onclick = () => { hold = {}; send({ do: "bulb", value: b.mac }); };
+    return el;
+  }));
+  if (!list.length) $("bulbs").innerHTML = "<p>No bulbs found. Check that the bulb has power and is on this network.</p>";
+  $("find").disabled = false; $("find").textContent = "Search again"; prefs();
+}
+$("gear").onclick = $("kbd").onclick = () => { if (!S) return; prefs(); $("prefs").showModal(); $("prefs").scrollTop = 0; find(); };
+$("done").onclick = () => $("prefs").close();
+$("prefs").onclick = e => { if (e.target === $("prefs")) { const b = e.target.getBoundingClientRect(); if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) e.target.close(); } };
+$("find").onclick = find;
+$("keep").onclick = () => send({ do: "keep light" });
+$("try").onclick = () => { hold = {}; send({ do: "default light" }); };
+$("reset").onclick = () => { Object.assign(S.settings, { mode: "Beat colors", timing: 90, speed: 75, sensitivity: 50, screen_speed: 60, boost: 50, screen_max: 100 }); settings(true); };
+document.querySelectorAll("#opening button").forEach(b => b.onclick = () => { S.settings.opening = b.dataset.o; settings(true); prefs(); });
+
+// ribbon: the last seconds of sound, each bar in the color the bulb had
+const bars = [], cv = $("ribbon"), cx = cv.getContext("2d");
+function ribbon() {
+  const r = devicePixelRatio, w = cv.clientWidth, h = cv.clientHeight;
+  if (cv.width !== Math.round(w * r)) { cv.width = Math.round(w * r); cv.height = Math.round(h * r); }
+  cx.setTransform(r, 0, 0, r, 0, 0); cx.clearRect(0, 0, w, h);
+  const n = Math.floor(w / 5);
+  if (bars.length > n) bars.splice(0, bars.length - n);
+  for (let i = 0; i < n; i++) {
+    const b = bars[bars.length - n + i], v = b ? Math.max(2, b.v * (h - 12)) : 2;
+    cx.fillStyle = b ? b.c : "#ffffff2e"; cx.fillRect(i * 5 + 1, (h - v) / 2, 3, v);
+  }
+}
+addEventListener("resize", ribbon); ribbon();
+
+function take(n) {
+  const old = S;
+  if (S && held("light") && !n.sync && !S.sync) { for (const k of ["on", "dim", "rgb", "temp", "scene"]) n[k] = S[k]; }
+  if (S && held("settings")) n.settings = S.settings;
+  S = n;
+  $("link").textContent = n.error || (n.ip ? "Connected at " + n.ip : "Looking for the bulb...");
+  $("link").className = n.error ? "bad" : "";
+  root.classList.toggle("live", !!n.sync);
+  if (n.sync && n.sync !== old?.sync) view(n.sync); else label();
+  if (n.sync) {
+    const [r, g, b, dim] = n.live, k = dim / 100;
+    light([r, g, b], .2 + .8 * k); ring(dim, true);
+    $("what").textContent = n.sync === "screen" ? "Following the screen" : n.level > .02 ? "Following the music" : "Play something on this PC";
+    bars.push({ v: n.level, c: `rgb(${r},${g},${b})` }); ribbon();
+  } else {
+    if (old?.sync) { bars.length = 0; ribbon(); }
+    if (n.ip || old) draw();
+  }
+  if (!old || JSON.stringify(old.settings) !== JSON.stringify(n.settings)) knobs();
+  if ($("prefs").open) prefs();
+}
+const es = new EventSource("events");
+es.onmessage = e => take(JSON.parse(e.data));
+es.onerror = offline;
+</script>
+</body>
+</html>

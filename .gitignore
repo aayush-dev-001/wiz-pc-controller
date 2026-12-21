@@ -1,0 +1,10 @@
+# personal: your bulb's address and preferences
+settings.json
+settings.json.new
+
+# created while running
+.running
+.keys.json
+.window/
+__pycache__/
+*.pyc
